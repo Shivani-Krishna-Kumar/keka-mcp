@@ -54,8 +54,9 @@ class KekaClient:
     def _access_token(self) -> str:
         if self._token and time.time() < self._token_expires - 60:
             return self._token
+        env = self._env()
         r = self._http.post(
-            f"https://login.{self._env()}.com/connect/token",
+            f"https://login.{env}.com/connect/token",
             data={
                 "grant_type": "kekaapi",
                 "scope": "kekaapi",
@@ -65,7 +66,13 @@ class KekaClient:
             },
         )
         if r.status_code != 200:
-            raise KekaError(f"Keka token request failed: HTTP {r.status_code} {r.text[:200]}")
+            hint = (
+                f" invalid_client: the client ID, client secret and API key do not match the "
+                f"'{env}' environment (login.{env}.com). Live and sandbox credentials are separate, "
+                "and all three must come from the same Keka API key."
+                if "invalid_client" in r.text else ""
+            )
+            raise KekaError(f"Keka token request failed: HTTP {r.status_code} {r.text[:200]}.{hint}")
         body = r.json()
         self._token = body["access_token"]
         self._token_expires = time.time() + int(body.get("expires_in", 3600))

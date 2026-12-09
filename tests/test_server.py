@@ -95,3 +95,12 @@ def test_an_error_from_keka_is_raised_with_the_status(monkeypatch, calls):
         if r.url.host.startswith("login.") else httpx.Response(403, text="forbidden"))))
     with pytest.raises(server.KekaError, match="HTTP 403"):
         server.keka_list_projects()
+
+
+def test_invalid_client_names_the_environment_and_the_likely_cause(monkeypatch, calls):
+    monkeypatch.setenv("KEKA_ENV", "kekademo")
+    monkeypatch.setattr(server, "client", server.KekaClient(httpx.MockTransport(
+        lambda r: httpx.Response(400, json={"error": "invalid_client"}))))
+    with pytest.raises(server.KekaError) as e:
+        server.keka_list_projects()
+    assert "login.kekademo.com" in str(e.value) and "same Keka API key" in str(e.value)
