@@ -11,6 +11,10 @@ It is separate from any other repository. It holds no secrets: every credential 
 | `keka_find_employee(search)` | Finds an employee by name, email or number. Use it once to get your employee id. |
 | `keka_list_projects(page)` | Lists PSA projects. |
 | `keka_list_tasks(project_id)` | Lists the tasks of one project. |
+| `keka_start_work(label)` | Saves the start time of the work you begin now (Keka has no live timer). |
+| `keka_work_status()` | Shows the work being tracked and the minutes elapsed. |
+| `keka_finish_work(project_id, task_name, comment, minutes, confirm)` | Creates a task, then adds a time entry from the saved start to now. Preview only unless `confirm=True`. |
+| `keka_add_task(project_id, name, description, start_date, confirm)` | Adds a task to a project (start date defaults to today). Preview only unless `confirm=True`. |
 | `keka_list_time_entries(from_date, to_date, page)` | Lists your time entries. Keka returns the last 30 days if no dates are given. |
 | `keka_add_time_entry(project_id, task_id, minutes, day, comment, confirm, auto_submit)` | Adds one entry to your timesheet. |
 

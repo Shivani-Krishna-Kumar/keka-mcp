@@ -7,11 +7,13 @@ KEKA_ENV (keka | kekademo, default keka) and KEKA_EMPLOYEE_ID.
 Keka API: https://developers.keka.com. Limit: 50 requests per minute.
 """
 
+import calendar
 import json
 import os
 import re
 import time
-from datetime import date as Date
+from datetime import date as Date, datetime
+from pathlib import Path
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -123,6 +125,26 @@ def keka_list_tasks(project_id: str) -> str:
 
 
 @mcp.tool()
+def keka_add_task(
+    project_id: str, name: str, description: str = "", start_date: str | None = None, confirm: bool = False
+) -> str:
+    """Add a task to a project. start_date is YYYY-MM-DD (default today).
+
+    Without confirm=True nothing is sent: the task is only shown back.
+    """
+    if not name.strip():
+        raise KekaError("name must not be empty.")
+    path = f"/psa/projects/{_check_id('project_id', project_id)}/tasks"
+    start = Date.fromisoformat(start_date) if start_date else Date.today()
+    task = {"projectId": project_id, "name": name.strip(), "description": description,
+            "startDate": f"{start.isoformat()}T00:00:00Z"}
+    if not confirm:
+        return _dump({"sent": False, "message": "Preview only. Call again with confirm=True to add it.",
+                      "projectId": project_id, "task": task})
+    return _dump({"sent": True, "response": client.request("POST", path, json_body=task)})
+
+
+@mcp.tool()
 def keka_list_time_entries(from_date: str | None = None, to_date: str | None = None, page: int = 1) -> str:
     """List my time entries between two dates (YYYY-MM-DD). Keka returns the last 30 days if both are empty."""
     params = {
@@ -144,22 +166,34 @@ def keka_add_time_entry(
     comment: str = "",
     confirm: bool = False,
     auto_submit: bool = False,
+    start_time: str | None = None,
 ) -> str:
     """Add one time entry to my timesheet.
 
     day is YYYY-MM-DD. Without confirm=True nothing is sent: the entry is only
     shown back so it can be checked. auto_submit=True also submits the timesheet
     for approval (Keka's own default); leave it False to submit by hand.
+    start_time is HH:MM; the end is start_time + minutes. Some projects need it.
     """
     if not 1 <= minutes <= MAX_MINUTES_PER_ENTRY:
         raise KekaError(f"minutes must be between 1 and {MAX_MINUTES_PER_ENTRY}, got {minutes}.")
+    day_iso = Date.fromisoformat(day).isoformat()
     entry = {
         "projectId": _check_id("project_id", project_id),
         "taskId": _check_id("task_id", task_id),
         "numberOfMinutes": minutes,
-        "date": f"{Date.fromisoformat(day).isoformat()}T00:00:00Z",
+        "date": f"{day_iso}T00:00:00Z",
         "comment": comment,
     }
+    if start_time:
+        t = datetime.strptime(start_time, "%H:%M")
+        start = t.hour * 60 + t.minute
+        if start + minutes > 24 * 60:
+            raise KekaError(f"start_time {start_time} + {minutes} minutes runs past midnight.")
+        # Keka wants epoch milliseconds of the wall-clock time read as UTC (checked live: 08:25 is stored as 08:25).
+        midnight_ms = calendar.timegm(Date.fromisoformat(day_iso).timetuple()) * 1000
+        entry["startTime"] = midnight_ms + start * 60_000
+        entry["endTime"] = midnight_ms + (start + minutes) * 60_000
     employee_id = _employee_id(None)
     if not confirm:
         return _dump({"sent": False, "message": "Preview only. Call again with confirm=True to add it.",
@@ -171,6 +205,61 @@ def keka_add_time_entry(
         json_body=[entry],
     )
     return _dump({"sent": True, "autoSubmit": auto_submit, "response": result})
+
+
+TIMER_FILE = Path(__file__).with_name(".keka_timer.json")  # keka has no live timer: the start is kept here
+
+
+def _timer() -> dict | None:
+    return json.loads(TIMER_FILE.read_text()) if TIMER_FILE.exists() else None
+
+
+@mcp.tool()
+def keka_start_work(label: str) -> str:
+    """Start tracking time on the work I am starting now. Keka has no live timer, so the
+    start time is saved locally until keka_finish_work turns it into a task and time entry."""
+    if t := _timer():
+        raise KekaError(f"Already tracking {t['label']!r} since {t['started_at']}. Finish it with keka_finish_work first.")
+    t = {"label": label.strip(), "started_at": datetime.now().replace(second=0, microsecond=0).isoformat()}
+    TIMER_FILE.write_text(json.dumps(t))
+    return _dump({"started": t})
+
+
+@mcp.tool()
+def keka_work_status() -> str:
+    """Show the work being tracked, if any, and how long it has run."""
+    t = _timer()
+    if not t:
+        return _dump({"tracking": False})
+    elapsed = round((datetime.now() - datetime.fromisoformat(t["started_at"])).total_seconds() / 60)
+    return _dump({"tracking": True, **t, "elapsedMinutes": elapsed})
+
+
+@mcp.tool()
+def keka_finish_work(
+    project_id: str, task_name: str, comment: str = "", minutes: int | None = None, confirm: bool = False
+) -> str:
+    """Finish the tracked work: create a task named task_name in the project, then add a time
+    entry on it from the saved start time. minutes defaults to the time elapsed since the start.
+    Without confirm=True nothing is sent. The timer is cleared only after both calls succeed."""
+    t = _timer()
+    if not t:
+        raise KekaError("No work is being tracked. Call keka_start_work first.")
+    start = datetime.fromisoformat(t["started_at"])
+    minutes = minutes or max(1, round((datetime.now() - start).total_seconds() / 60))
+    day, start_time = start.date().isoformat(), f"{start:%H:%M}"
+    entry = lambda task_id, send: keka_add_time_entry(  # noqa: E731
+        project_id, task_id, minutes, day, comment, start_time=start_time, confirm=send)
+    if not confirm:
+        return _dump({"sent": False, "task": json.loads(keka_add_task(project_id, task_name, comment, day)),
+                      "entry": json.loads(entry("00000000-0000-0000-0000-000000000000", False))})  # real id comes from the task
+    task_id = t.get("task_id")  # kept after a failed entry so a retry does not create the task twice
+    if not task_id:
+        task_id = json.loads(keka_add_task(project_id, task_name, comment, day, confirm=True))["response"]["data"]
+        TIMER_FILE.write_text(json.dumps({**t, "task_id": task_id}))
+    result = json.loads(entry(task_id, True))
+    TIMER_FILE.unlink()
+    return _dump({"sent": True, "taskId": task_id, "minutes": minutes, "entry": result})
 
 
 def main() -> None:
